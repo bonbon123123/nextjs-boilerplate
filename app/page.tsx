@@ -146,6 +146,7 @@ export default function MainPage() {
       title: "HTML Embed",
       code: ` <img src="${baseUrl}/api/mongo/posts?api=true&redirect=true&tags=landscape" alt="Random landscape">`,
     },
+
     {
       title: "JavaScript",
       code: `const response = await fetch('${baseUrl}/api/mongo/posts?api=true&tags=nature&limit=5');

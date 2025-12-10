@@ -1,250 +1,266 @@
-"use client";
-
-import React, { useState } from "react";
-import {
-  SPECIAL_TAG_TYPES,
-  DANGER_LEVELS,
-  parseTag,
-  getTagColor,
-  SpecialTagType,
-} from "../interfaces/tags";
+import React, { useState, useRef, useEffect } from "react";
+import { SPECIAL_TAG_TYPES, parseTag, getTagColor } from "../interfaces/tags";
+import { useTagSuggestions } from "@/app/invisibleComponents/useTagSuggestions";
+import TagSuggestions from "./TagSuggestions";
 
 interface TagInputProps {
   tags: string[];
   onChange: (tags: string[]) => void;
   showSpecialTags?: boolean;
-  onEnterSubmit?: () => void;
 }
 
 const TagInput: React.FC<TagInputProps> = ({
   tags,
   onChange,
-  showSpecialTags = true,
-  onEnterSubmit,
+  showSpecialTags = false,
 }) => {
   const [inputValue, setInputValue] = useState("");
-  const [showSpecialPanel, setShowSpecialPanel] = useState(false);
-  const [selectedSpecialType, setSelectedSpecialType] =
-    useState<SpecialTagType | null>(null);
-  const [specialValue, setSpecialValue] = useState("");
+  const [showSpecialTagMenu, setShowSpecialTagMenu] = useState(false);
+  const [selectedSpecialType, setSelectedSpecialType] = useState<string | null>(
+    null
+  );
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [inputRect, setInputRect] = useState<DOMRect | null>(null);
 
-  const addTag = (tag: string) => {
-    const trimmedTag = tag.trim().toLowerCase();
-    if (trimmedTag && !tags.includes(trimmedTag)) {
-      onChange([...tags, trimmedTag]);
+  const {
+    suggestions,
+    selectedIndex,
+    searchTags,
+    handleKeyDown,
+    selectSuggestion,
+    clearSuggestions,
+    addNewTags,
+  } = useTagSuggestions({ minChars: 1, maxSuggestions: 8 });
+
+  // Aktualizuj pozycję inputa dla podpowiedzi
+  useEffect(() => {
+    const updateRect = () => {
+      if (inputRef.current && suggestions.length > 0) {
+        const rect = inputRef.current.getBoundingClientRect();
+        setInputRect(rect);
+      } else {
+        setInputRect(null);
+      }
+    };
+
+    updateRect();
+
+    // Aktualizuj przy resize i scroll
+    const handleUpdate = () => {
+      if (suggestions.length > 0) {
+        updateRect();
+      }
+    };
+
+    window.addEventListener("resize", handleUpdate);
+    window.addEventListener("scroll", handleUpdate, true);
+
+    return () => {
+      window.removeEventListener("resize", handleUpdate);
+      window.removeEventListener("scroll", handleUpdate, true);
+    };
+  }, [suggestions.length]);
+
+  // Wyszukuj podpowiedzi gdy zmienia się wartość inputa
+  useEffect(() => {
+    if (inputValue.trim()) {
+      searchTags(inputValue.trim(), tags);
+    } else {
+      clearSuggestions();
     }
+  }, [inputValue, tags, searchTags, clearSuggestions]);
+
+  const handleAddTag = async (tagToAdd: string) => {
+    const trimmedTag = tagToAdd.trim().toLowerCase();
+
+    if (trimmedTag && !tags.includes(trimmedTag)) {
+      const newTags = [...tags, trimmedTag];
+      onChange(newTags);
+
+      // Dodaj nowy tag do bazy jeśli nie istnieje
+      await addNewTags([trimmedTag]);
+    }
+
     setInputValue("");
+    clearSuggestions();
   };
 
-  const removeTag = (tagToRemove: string) => {
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Sprawdź czy hook obsłuży ten klawisz (Tab, Enter, Escape, strzałki)
+    const selectedTag = handleKeyDown(e, inputValue);
+
+    if (selectedTag) {
+      // Enter naciśnięty z aktywną podpowiedzią
+      handleAddTag(selectedTag);
+      return;
+    }
+
+    // Standardowa obsługa Enter gdy nie ma podpowiedzi
+    if (e.key === "Enter" && suggestions.length === 0) {
+      e.preventDefault();
+      if (inputValue.trim()) {
+        handleAddTag(inputValue);
+      }
+    }
+
+    // Backspace usuwa ostatni tag gdy input jest pusty
+    if (e.key === "Backspace" && inputValue === "" && tags.length > 0) {
+      e.preventDefault();
+      onChange(tags.slice(0, -1));
+    }
+  };
+
+  const handleSuggestionSelect = (tag: string) => {
+    handleAddTag(tag);
+  };
+
+  const handleRemoveTag = (tagToRemove: string) => {
     onChange(tags.filter((t) => t !== tagToRemove));
   };
 
-  const addSpecialTag = () => {
-    if (!selectedSpecialType || !specialValue.trim()) return;
+  const handleSpecialTagAdd = (prefix: string, value: string) => {
+    const specialTag = `${prefix}:${value}`;
 
-    const newTag = `${selectedSpecialType.prefix}:${specialValue
-      .trim()
-      .toLowerCase()}`;
-
-    if (!selectedSpecialType.multiple) {
-      const filteredTags = tags.filter((t) => {
-        const parsed = parseTag(t);
-        return !(
-          parsed.type === "special" &&
-          parsed.prefix === selectedSpecialType.prefix
-        );
-      });
-      onChange([...filteredTags, newTag]);
+    // Usuń poprzedni tag z tym samym prefixem (jeśli multiple = false)
+    const specialType = SPECIAL_TAG_TYPES.find((t) => t.prefix === prefix);
+    if (specialType && !specialType.multiple) {
+      const filteredTags = tags.filter((t) => !t.startsWith(`${prefix}:`));
+      onChange([...filteredTags, specialTag]);
     } else {
-      if (!tags.includes(newTag)) {
-        onChange([...tags, newTag]);
+      if (!tags.includes(specialTag)) {
+        onChange([...tags, specialTag]);
       }
     }
 
-    setSpecialValue("");
+    setShowSpecialTagMenu(false);
     setSelectedSpecialType(null);
-    setShowSpecialPanel(false);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-
-      if (!inputValue.trim() && onEnterSubmit) {
-        onEnterSubmit();
-      } else if (inputValue.trim()) {
-        addTag(inputValue);
-      }
-    }
-  };
-
-  const renderSpecialTagInput = () => {
-    if (!selectedSpecialType) return null;
-
-    if (selectedSpecialType.id === "danger") {
-      return (
-        <div className="flex flex-wrap gap-2">
-          {DANGER_LEVELS.map((level) => (
-            <button
-              key={level}
-              onClick={() => {
-                setSpecialValue(level);
-                setTimeout(() => addSpecialTag(), 0);
-              }}
-              className="btn btn-sm btn-outline"
-            >
-              {level.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      );
-    }
-
-    if (selectedSpecialType.id === "date") {
-      return (
-        <div className="flex gap-2 items-center">
-          <input
-            type="date"
-            value={specialValue}
-            onChange={(e) => setSpecialValue(e.target.value)}
-            className="input input-sm input-bordered"
-          />
-          <button onClick={addSpecialTag} className="btn btn-sm btn-primary">
-            Add
-          </button>
-        </div>
-      );
-    }
-
-    return (
-      <div className="flex gap-2 items-center">
-        <input
-          type="text"
-          value={specialValue}
-          onChange={(e) => setSpecialValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              addSpecialTag();
-            }
-          }}
-          placeholder={`Enter ${selectedSpecialType.label.toLowerCase()}...`}
-          className="input input-sm input-bordered flex-1"
-          autoFocus
-        />
-        <button onClick={addSpecialTag} className="btn btn-sm btn-primary">
-          Add
-        </button>
-      </div>
-    );
   };
 
   return (
-    <div className="space-y-3">
-      {/* Regular tag input */}
-      <div className="flex gap-2">
+    <div className="w-full">
+      {/* Wyświetlanie tagów */}
+      <div className="flex flex-wrap gap-2 mb-3">
+        {tags.map((tag) => {
+          const parsed = parseTag(tag);
+          const colorClass = getTagColor(tag);
+
+          return (
+            <div
+              key={tag}
+              className={`badge ${colorClass} gap-2 text-sm font-semibold px-3 py-2`}
+            >
+              {parsed.type === "special" && parsed.specialType && (
+                <span className="text-xs opacity-70">
+                  {parsed.specialType.label}:
+                </span>
+              )}
+              <span>{parsed.value}</span>
+              <button
+                type="button"
+                onClick={() => handleRemoveTag(tag)}
+                className="hover:text-error transition-colors"
+                aria-label={`Remove ${tag}`}
+              >
+                ✕
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Input z podpowiedziami */}
+      <div className="relative">
         <input
+          ref={inputRef}
           type="text"
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={
-            onEnterSubmit
-              ? "Add tags (Enter on empty = Submit)"
-              : "Add regular tags..."
-          }
-          className="input input-bordered input-sm flex-1"
+          onKeyDown={handleInputKeyDown}
+          placeholder="Type a tag... (Tab to cycle suggestions, Enter to add)"
+          className="input input-bordered w-full"
+          autoComplete="off"
         />
-        <button
-          onClick={() => addTag(inputValue)}
-          disabled={!inputValue.trim()}
-          className="btn btn-primary btn-sm"
-        >
-          Add
-        </button>
-        {showSpecialTags && (
-          <button
-            onClick={() => setShowSpecialPanel(!showSpecialPanel)}
-            className="btn btn-secondary btn-sm"
-          >
-            Special
-          </button>
-        )}
+
+        {/* Komponent podpowiedzi */}
+        <TagSuggestions
+          suggestions={suggestions}
+          selectedIndex={selectedIndex}
+          onSelect={handleSuggestionSelect}
+          inputRect={inputRect}
+        />
       </div>
 
-      {/* tags */}
-      {tags.length > 0 && (
-        <div className="flex flex-wrap gap-2 p-2 bg-base-300 rounded-lg max-h-32 overflow-y-auto">
-          {tags.map((tag) => {
-            const color = getTagColor(tag);
-            return (
-              <div
-                key={tag}
-                className={`badge ${color} gap-2 px-2 py-2 cursor-pointer hover:opacity-80`}
-                onClick={() => removeTag(tag)}
-              >
-                <span className="text-xs">#{tag}</span>
-                <span className="text-xs opacity-70">×</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {/* Special Tags */}
+      {showSpecialTags && (
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={() => setShowSpecialTagMenu(!showSpecialTagMenu)}
+            className="btn btn-sm btn-outline"
+          >
+            Add Special Tag
+          </button>
 
-      {/* Special tags */}
-      {showSpecialTags && showSpecialPanel && (
-        <div className="card bg-base-300 shadow-lg">
-          <div className="card-body p-3">
-            <h3 className="card-title text-sm">Add Special Tag</h3>
-
-            {!selectedSpecialType ? (
-              <div className="grid grid-cols-2 gap-2">
-                {SPECIAL_TAG_TYPES.map((type) => {
-                  const hasTag = tags.some((t) => {
-                    const parsed = parseTag(t);
-                    return (
-                      parsed.type === "special" && parsed.prefix === type.prefix
-                    );
-                  });
-
-                  return (
-                    <button
-                      key={type.id}
-                      onClick={() => setSelectedSpecialType(type)}
-                      className={`btn btn-sm ${
-                        hasTag && !type.multiple
-                          ? "btn-disabled"
-                          : "btn-outline"
-                      }`}
-                      disabled={hasTag && !type.multiple}
-                    >
-                      {type.label}
-                      {hasTag && !type.multiple && " ✓"}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-semibold">
-                    {selectedSpecialType.label}
-                  </span>
+          {showSpecialTagMenu && (
+            <div className="mt-2 p-3 bg-base-200 rounded-lg">
+              <div className="flex flex-wrap gap-2 mb-2">
+                {SPECIAL_TAG_TYPES.map((type) => (
                   <button
-                    onClick={() => {
-                      setSelectedSpecialType(null);
-                      setSpecialValue("");
-                    }}
-                    className="btn btn-xs btn-ghost"
+                    key={type.id}
+                    type="button"
+                    onClick={() => setSelectedSpecialType(type.id)}
+                    className={`btn btn-xs ${
+                      selectedSpecialType === type.id
+                        ? "btn-primary"
+                        : "btn-ghost"
+                    }`}
                   >
-                    Cancel
+                    {type.label}
+                  </button>
+                ))}
+              </div>
+
+              {selectedSpecialType === "danger" && (
+                <div className="flex gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSpecialTagAdd("danger", "sfw")}
+                    className="btn btn-sm btn-success"
+                  >
+                    SFW
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSpecialTagAdd("danger", "nsfw")}
+                    className="btn btn-sm btn-error"
+                  >
+                    NSFW
                   </button>
                 </div>
-                {renderSpecialTagInput()}
-              </div>
-            )}
-          </div>
+              )}
+
+              {selectedSpecialType && selectedSpecialType !== "danger" && (
+                <input
+                  type="text"
+                  placeholder={`Enter ${
+                    SPECIAL_TAG_TYPES.find((t) => t.id === selectedSpecialType)
+                      ?.label
+                  }...`}
+                  className="input input-sm input-bordered w-full mt-2"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const value = e.currentTarget.value.trim();
+                      if (value && selectedSpecialType) {
+                        handleSpecialTagAdd(selectedSpecialType, value);
+                        e.currentTarget.value = "";
+                      }
+                    }
+                  }}
+                />
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

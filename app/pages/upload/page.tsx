@@ -1,8 +1,8 @@
 "use client";
 import { useState, useEffect } from "react";
 import { useDropzone } from "react-dropzone";
-import ImageDisplay from "../../components/ImageDisplay";
-import Button from "../../components/Button";
+import ImageDisplay from "@/app/components/ImageDisplay";
+import Button from "@/app/components/Button";
 
 interface FileWithTags {
   file: File;
@@ -103,6 +103,9 @@ const UploadPage = () => {
       const data = await response.json();
 
       if (data.success && data.results) {
+        // Zbierz wszystkie tagi AI do zapisania w bazie
+        const allAITags = new Set<string>();
+
         const updatedFiles = files.map((fileWithTags) => {
           const result = data.results.find(
             (r: any) => r.filename === fileWithTags.file.name
@@ -112,6 +115,9 @@ const UploadPage = () => {
             const autoTags = result.confident_tags
               .filter((t: any) => t.confidence > 0.5)
               .map((t: any) => t.tag);
+
+            // Dodaj do zbioru wszystkich tagów AI
+            autoTags.forEach((tag: string) => allAITags.add(tag));
 
             const existingTags = fileWithTags.tags;
             const newTags = [...new Set([...existingTags, ...autoTags])];
@@ -124,6 +130,22 @@ const UploadPage = () => {
 
         setFiles(updatedFiles);
         setShowUploadAll(true);
+
+        if (allAITags.size > 0) {
+          try {
+            await fetch("/api/mongo/tags", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                tags: Array.from(allAITags),
+                source: "ai",
+              }),
+            });
+          } catch (err) {
+            console.error("Failed to save batch AI tags:", err);
+          }
+        }
+
         alert(`Successfully tagged ${data.total_processed} images!`);
       }
     } catch (error) {
@@ -141,6 +163,26 @@ const UploadPage = () => {
     if (files.length === 0) return;
     setUploadingAll(true);
     setUploadProgress(0);
+
+    const allUserTags = new Set<string>();
+    files.forEach((f) => {
+      f.tags.forEach((tag) => allUserTags.add(tag));
+    });
+
+    if (allUserTags.size > 0) {
+      try {
+        await fetch("/api/mongo/tags", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tags: Array.from(allUserTags),
+            source: "user",
+          }),
+        });
+      } catch (err) {
+        console.error("Failed to save batch user tags:", err);
+      }
+    }
 
     try {
       for (let i = 0; i < files.length; i++) {
@@ -302,7 +344,7 @@ const UploadPage = () => {
                   key={`${files[currentIndex].file.name}-${currentIndex}`}
                   image={files[currentIndex].file}
                   tags={files[currentIndex].tags}
-                  onTagsChange={(file, newTags) => {
+                  onTagsChange={(file: File, newTags: string[]) => {
                     setFiles((prev) =>
                       prev.map((f) =>
                         f.file === file ? { ...f, tags: newTags } : f

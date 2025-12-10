@@ -78,8 +78,19 @@ const ImageDisplay: React.FC<ImageDisplayProps> = ({
 
         setSuggestedTags(allSuggestions);
         setShowSuggestions(true);
+        const allAITags = allSuggestions.map((t: PredictedTag) => t.tag);
+        if (allAITags.length > 0) {
+          try {
+            await fetch("/api/mongo/tags", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ tags: allAITags, source: "ai" }),
+            });
+          } catch (err) {
+            console.error("Failed to save AI tags to database:", err);
+          }
+        }
 
-        // Automatycznie dodaj tagi z wysoką pewnością (>0.7)
         const autoTags = data.confident_tags
           .filter((t: PredictedTag) => t.confidence > 0.7)
           .map((t: PredictedTag) => t.tag);
@@ -136,6 +147,16 @@ const ImageDisplay: React.FC<ImageDisplayProps> = ({
       const data = await response.json();
       console.log(data);
 
+      try {
+        await fetch("/api/mongo/tags", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tags, source: "user" }),
+        });
+      } catch (err) {
+        console.error("Failed to save tags to database:", err);
+      }
+
       setUploadProgress(100);
       onImageSubmit(image);
     } catch (error) {
@@ -163,7 +184,7 @@ const ImageDisplay: React.FC<ImageDisplayProps> = ({
 
       {/* Info */}
       <div className="w-full px-4 py-2">
-        <div className="flex justify-center gap-2  opacity-70">
+        <div className="flex justify-center gap-2 opacity-70">
           <div>
             <span>Size:</span> {(image.size * 0.000000125).toFixed(2)} MB
           </div>
@@ -230,7 +251,7 @@ const ImageDisplay: React.FC<ImageDisplayProps> = ({
         </div>
       )}
 
-      {/* Tags */}
+      {/* Tags - UPDATED: używa nowego TagInput z podpowiedziami */}
       <div className="w-full flex-1 px-4 py-2 overflow-y-auto">
         <TagInput
           tags={tags}
