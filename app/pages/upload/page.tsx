@@ -9,6 +9,23 @@ interface FileWithTags {
   tags: string[];
 }
 
+const getImageDimensions = (
+  file: File
+): Promise<{ width: number; height: number }> => {
+  return new Promise((resolve) => {
+    const img = document.createElement("img");
+    img.onload = () => {
+      resolve({ width: img.width, height: img.height });
+      URL.revokeObjectURL(img.src);
+    };
+    img.onerror = () => {
+      resolve({ width: 0, height: 0 });
+      URL.revokeObjectURL(img.src);
+    };
+    img.src = URL.createObjectURL(file);
+  });
+};
+
 const UploadPage = () => {
   const [files, setFiles] = useState<FileWithTags[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -187,10 +204,16 @@ const UploadPage = () => {
     try {
       for (let i = 0; i < files.length; i++) {
         const fileWithTags = files[i];
+
+        // Pobierz wymiary obrazu przed uploadem
+        const dimensions = await getImageDimensions(fileWithTags.file);
+
         const formData = new FormData();
         formData.append("files", fileWithTags.file);
         formData.append("tags", JSON.stringify(fileWithTags.tags || []));
         formData.append("userId", "");
+        formData.append("width", dimensions.width.toString());
+        formData.append("height", dimensions.height.toString());
 
         const res = await fetch("/api/uploadthing/fileUpload", {
           method: "POST",
