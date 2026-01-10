@@ -122,7 +122,7 @@ const UploadPage = () => {
       // Aktualizuj UI
       if (status.status === "processing") {
         setBatchStatus(
-          `Przetwarzanie... ${status.processed || 0}/${status.total}`
+          `Processing... ${status.processed || 0}/${status.total}`
         );
         setBatchProgress(
           status.total > 0
@@ -130,7 +130,7 @@ const UploadPage = () => {
             : 0
         );
       } else if (status.status === "queued") {
-        setBatchStatus(`W kolejce... (${status.total} obrazów)`);
+        setBatchStatus(`Queued... (${status.total} images)`);
       }
 
       // Sprawdź czy zakończone
@@ -150,8 +150,7 @@ const UploadPage = () => {
 
     setBatchTagging(true);
     setBatchProgress(0);
-    setBatchStatus("Wysyłanie do serwera...");
-
+    setBatchStatus("Sending to server...");
     try {
       const formData = new FormData();
       files.forEach((fileWithTags) => {
@@ -160,7 +159,7 @@ const UploadPage = () => {
 
       // Dla małych batchów (<=20) użyj synchronicznego endpointu
       if (files.length <= 20) {
-        setBatchStatus(`Tagowanie ${files.length} obrazów...`);
+        setBatchStatus(`Tagging ${files.length} images...`);
 
         const response = await fetch(`${ML_SERVICE_URL}/predict-batch`, {
           method: "POST",
@@ -177,8 +176,7 @@ const UploadPage = () => {
         const data = await response.json();
         processResults(data.results);
       } else {
-        // Dla dużych batchów użyj kolejki
-        setBatchStatus("Wysyłanie do kolejki...");
+        setBatchStatus("Sending to queue...");
 
         const submitResponse = await fetch(`${ML_SERVICE_URL}/submit-batch`, {
           method: "POST",
@@ -193,7 +191,7 @@ const UploadPage = () => {
         const jobId = submitData.job_id;
         setCurrentJobId(jobId);
 
-        setBatchStatus(`Job utworzony: ${jobId.slice(0, 8)}... Oczekiwanie...`);
+        setBatchStatus(`Job created: ${jobId.slice(0, 8)}... Waiting...`);
 
         // Czekaj na zakończenie
         const finalStatus = await waitForJob(jobId);
@@ -418,7 +416,7 @@ const UploadPage = () => {
               <span className="loading loading-spinner loading-md text-secondary"></span>
               <div>
                 <p className="text-sm font-semibold">
-                  AI taguje {files.length} obrazów...
+                  AI is tagging {files.length} images...
                 </p>
                 <p className="text-xs opacity-70">{batchStatus}</p>
               </div>
