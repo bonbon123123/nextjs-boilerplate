@@ -9,6 +9,16 @@ interface FileWithTags {
   tags: string[];
 }
 
+interface JobStatus {
+  job_id: string;
+  status: "queued" | "processing" | "completed" | "failed";
+  total: number;
+  processed: number;
+  results?: any[];
+  error?: string;
+}
+
+// Funkcja pomocnicza do pobierania wymiarów obrazu
 const getImageDimensions = (
   file: File
 ): Promise<{ width: number; height: number }> => {
@@ -31,9 +41,11 @@ const UploadPage = () => {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [batchTagging, setBatchTagging] = useState(false);
   const [batchProgress, setBatchProgress] = useState(0);
+  const [batchStatus, setBatchStatus] = useState<string>("");
   const [showUploadAll, setShowUploadAll] = useState(false);
   const [uploadingAll, setUploadingAll] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [currentJobId, setCurrentJobId] = useState<string | null>(null);
 
   const ML_SERVICE_URL = process.env.NEXT_PUBLIC_ML_SERVICE_URL;
 
@@ -83,12 +95,6 @@ const UploadPage = () => {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [currentIndex, files.length]);
 
-  const updateTags = (file: File, newTags: string[]) => {
-    setFiles((prev) =>
-      prev.map((f) => (f.file === file ? { ...f, tags: newTags } : f))
-    );
-  };
-
   const clearAllFiles = () => {
     if (confirm(`Remove all ${files.length} files?`)) {
       setFiles([]);
@@ -96,11 +102,55 @@ const UploadPage = () => {
     }
   };
 
+  // Polling statusu joba
+  const pollJobStatus = async (jobId: string): Promise<JobStatus> => {
+    const response = await fetch(`${ML_SERVICE_URL}/job/${jobId}`);
+    if (!response.ok) {
+      throw new Error(`Failed to get job status: ${response.status}`);
+    }
+    return await response.json();
+  };
+
+  // Czekaj na zakończenie joba
+  const waitForJob = async (jobId: string): Promise<JobStatus> => {
+    const POLL_INTERVAL = 2000; // 2 sekundy
+    const MAX_POLLS = 1800; // Max 1 godzina (1800 * 2s)
+
+    for (let i = 0; i < MAX_POLLS; i++) {
+      const status = await pollJobStatus(jobId);
+
+      // Aktualizuj UI
+      if (status.status === "processing") {
+        setBatchStatus(
+          `Przetwarzanie... ${status.processed || 0}/${status.total}`
+        );
+        setBatchProgress(
+          status.total > 0
+            ? Math.round((status.processed / status.total) * 100)
+            : 0
+        );
+      } else if (status.status === "queued") {
+        setBatchStatus(`W kolejce... (${status.total} obrazów)`);
+      }
+
+      // Sprawdź czy zakończone
+      if (status.status === "completed" || status.status === "failed") {
+        return status;
+      }
+
+      // Czekaj przed kolejnym pollem
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL));
+    }
+
+    throw new Error("Job timed out after 1 hour");
+  };
+
   const handleBatchAITagging = async () => {
     if (files.length === 0) return;
 
     setBatchTagging(true);
     setBatchProgress(0);
+    setBatchStatus("Wysyłanie do serwera...");
 
     try {
       const formData = new FormData();
@@ -108,72 +158,110 @@ const UploadPage = () => {
         formData.append("files", fileWithTags.file);
       });
 
-      const response = await fetch(`${ML_SERVICE_URL}/predict-batch`, {
-        method: "POST",
-        body: formData,
-      });
+      // Dla małych batchów (<=20) użyj synchronicznego endpointu
+      if (files.length <= 20) {
+        setBatchStatus(`Tagowanie ${files.length} obrazów...`);
 
-      if (!response.ok) {
-        throw new Error(`ML Service error: ${response.status}`);
-      }
-
-      const data = await response.json();
-
-      if (data.success && data.results) {
-        // Zbierz wszystkie tagi AI do zapisania w bazie
-        const allAITags = new Set<string>();
-
-        const updatedFiles = files.map((fileWithTags) => {
-          const result = data.results.find(
-            (r: any) => r.filename === fileWithTags.file.name
-          );
-
-          if (result && result.confident_tags) {
-            const autoTags = result.confident_tags
-              .filter((t: any) => t.confidence > 0.5)
-              .map((t: any) => t.tag);
-
-            // Dodaj do zbioru wszystkich tagów AI
-            autoTags.forEach((tag: string) => allAITags.add(tag));
-
-            const existingTags = fileWithTags.tags;
-            const newTags = [...new Set([...existingTags, ...autoTags])];
-
-            return { ...fileWithTags, tags: newTags };
-          }
-
-          return fileWithTags;
+        const response = await fetch(`${ML_SERVICE_URL}/predict-batch`, {
+          method: "POST",
+          body: formData,
         });
 
-        setFiles(updatedFiles);
-        setShowUploadAll(true);
-
-        if (allAITags.size > 0) {
-          try {
-            await fetch("/api/mongo/tags", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                tags: Array.from(allAITags),
-                source: "ai",
-              }),
-            });
-          } catch (err) {
-            console.error("Failed to save batch AI tags:", err);
-          }
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(
+            errorData.error || `ML Service error: ${response.status}`
+          );
         }
 
-        alert(`Successfully tagged ${data.total_processed} images!`);
+        const data = await response.json();
+        processResults(data.results);
+      } else {
+        // Dla dużych batchów użyj kolejki
+        setBatchStatus("Wysyłanie do kolejki...");
+
+        const submitResponse = await fetch(`${ML_SERVICE_URL}/submit-batch`, {
+          method: "POST",
+          body: formData,
+        });
+
+        if (!submitResponse.ok) {
+          throw new Error(`Failed to submit batch: ${submitResponse.status}`);
+        }
+
+        const submitData = await submitResponse.json();
+        const jobId = submitData.job_id;
+        setCurrentJobId(jobId);
+
+        setBatchStatus(`Job utworzony: ${jobId.slice(0, 8)}... Oczekiwanie...`);
+
+        // Czekaj na zakończenie
+        const finalStatus = await waitForJob(jobId);
+
+        if (finalStatus.status === "failed") {
+          throw new Error(finalStatus.error || "Job failed");
+        }
+
+        if (finalStatus.results) {
+          processResults(finalStatus.results);
+        }
       }
     } catch (error) {
       console.error("Batch AI tagging error:", error);
       alert(
-        "Failed to perform batch AI tagging. Please check if ML service is running."
+        `Failed to perform batch AI tagging: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
       );
     } finally {
       setBatchTagging(false);
       setBatchProgress(0);
+      setBatchStatus("");
+      setCurrentJobId(null);
     }
+  };
+
+  // Przetwórz wyniki tagowania
+  const processResults = (results: any[]) => {
+    const allAITags = new Set<string>();
+
+    const updatedFiles = files.map((fileWithTags) => {
+      const result = results.find(
+        (r: any) => r.filename === fileWithTags.file.name
+      );
+
+      if (result && result.confident_tags) {
+        const autoTags = result.confident_tags
+          .filter((t: any) => t.confidence > 0.5)
+          .map((t: any) => t.tag);
+
+        autoTags.forEach((tag: string) => allAITags.add(tag));
+
+        const existingTags = fileWithTags.tags;
+        const newTags = [...new Set([...existingTags, ...autoTags])];
+
+        return { ...fileWithTags, tags: newTags };
+      }
+
+      return fileWithTags;
+    });
+
+    setFiles(updatedFiles);
+    setShowUploadAll(true);
+
+    // Zapisz tagi do bazy
+    if (allAITags.size > 0) {
+      fetch("/api/mongo/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tags: Array.from(allAITags),
+          source: "ai",
+        }),
+      }).catch((err) => console.error("Failed to save batch AI tags:", err));
+    }
+
+    alert(`Successfully tagged ${results.length} images!`);
   };
 
   const uploadAll = async () => {
@@ -323,13 +411,30 @@ const UploadPage = () => {
           </div>
         </div>
 
-        {/* Batch Progress */}
+        {/* Batch Progress - Rozbudowany */}
         {batchTagging && (
           <div className="card shadow-lg bg-base-200 p-4 mb-4">
-            <p className="text-sm font-semibold mb-2">
-              AI is analyzing {files.length} images...
-            </p>
-            <progress className="progress progress-secondary w-full"></progress>
+            <div className="flex items-center gap-3 mb-2">
+              <span className="loading loading-spinner loading-md text-secondary"></span>
+              <div>
+                <p className="text-sm font-semibold">
+                  AI taguje {files.length} obrazów...
+                </p>
+                <p className="text-xs opacity-70">{batchStatus}</p>
+              </div>
+            </div>
+            {batchProgress > 0 ? (
+              <progress
+                className="progress progress-secondary w-full"
+                value={batchProgress}
+                max={100}
+              ></progress>
+            ) : (
+              <progress className="progress progress-secondary w-full"></progress>
+            )}
+            {currentJobId && (
+              <p className="text-xs opacity-50 mt-2">Job ID: {currentJobId}</p>
+            )}
           </div>
         )}
 
